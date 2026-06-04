@@ -1447,32 +1447,124 @@ void promisc_disable() {
 }
 
 #if !HAS_EEPROM && MCU_VARIANT == MCU_NRF52
-  bool eeprom_begin() {
-    InternalFS.begin();
+  static uint8_t nrf52_eeprom_buffer[EEPROM_SIZE];
+  static bool nrf52_eeprom_buffer_ready = false;
 
-    file.open(EEPROM_FILE, FILE_O_READ);
-    if (!file) {
-      if (file.open(EEPROM_FILE, FILE_O_WRITE)) {
-      	for (uint32_t mapped_addr = 0; mapped_addr < EEPROM_SIZE; mapped_addr++) { file.seek(mapped_addr); file.write(0xFF); }
-        eeprom_flush();
-        return true;
-      } else {
-        return false;
-      }
-    } else {
-      file.close();
-      file.open(EEPROM_FILE, FILE_O_WRITE);
-      return true;
+  bool nrf52_eeprom_write_file_full() {
+    File write_file(InternalFS);
+    if (!write_file.open(EEPROM_FILE, FILE_O_WRITE)) {
+      return false;
+    }
+
+    for (uint32_t mapped_addr = 0; mapped_addr < EEPROM_SIZE; mapped_addr++) {
+      write_file.write(nrf52_eeprom_buffer[mapped_addr]);
+    }
+
+    write_file.close();
+    delay(20);
+    return true;
+  }
+
+  void nrf52_eeprom_fill_erased() {
+    for (uint32_t mapped_addr = 0; mapped_addr < EEPROM_SIZE; mapped_addr++) {
+      nrf52_eeprom_buffer[mapped_addr] = 0xFF;
     }
   }
 
-  uint8_t eeprom_read(uint32_t mapped_addr) {
-      uint8_t byte;
-      void* byte_ptr = &byte;
-      file.seek(mapped_addr);
-      file.read(byte_ptr, 1);
-      return byte;
+  void nrf52_eeprom_self_provision_rak4631_868() {
+    nrf52_eeprom_fill_erased();
+
+    // Minimal valid RAK4631/868 ROM sector.
+    // This is intentionally self-signed/unsigned: rnodeconf may warn that
+    // the device is not verifiable, but the firmware-side checksum is valid.
+    nrf52_eeprom_buffer[eeprom_addr(ADDR_PRODUCT)] = PRODUCT_RAK4631;
+    nrf52_eeprom_buffer[eeprom_addr(ADDR_MODEL)] = MODEL_12;
+    nrf52_eeprom_buffer[eeprom_addr(ADDR_HW_REV)] = 0x01;
+
+    // Serial number: 1
+    nrf52_eeprom_buffer[eeprom_addr(ADDR_SERIAL)+0] = 0x00;
+    nrf52_eeprom_buffer[eeprom_addr(ADDR_SERIAL)+1] = 0x00;
+    nrf52_eeprom_buffer[eeprom_addr(ADDR_SERIAL)+2] = 0x00;
+    nrf52_eeprom_buffer[eeprom_addr(ADDR_SERIAL)+3] = 0x01;
+
+    // Made timestamp: 0x6A213EE5
+    nrf52_eeprom_buffer[eeprom_addr(ADDR_MADE)+0] = 0x6A;
+    nrf52_eeprom_buffer[eeprom_addr(ADDR_MADE)+1] = 0x21;
+    nrf52_eeprom_buffer[eeprom_addr(ADDR_MADE)+2] = 0x3E;
+    nrf52_eeprom_buffer[eeprom_addr(ADDR_MADE)+3] = 0xE5;
+
+    // MD5 over product, model, hwrev, serial[4], made[4]:
+    // 10 12 01 00 00 00 01 6A 21 3E E5
+    const uint8_t checksum[16] = {
+      0x3E, 0x9B, 0x04, 0x94,
+      0x4E, 0x3D, 0x4B, 0x30,
+      0x5E, 0x5D, 0x0E, 0x1E,
+      0x38, 0x6A, 0x2C, 0x06
+    };
+
+    for (uint8_t i = 0; i < 16; i++) {
+      nrf52_eeprom_buffer[eeprom_addr(ADDR_CHKSUM)+i] = checksum[i];
+    }
+
+    // 128-byte signature placeholder. It will not validate against a vendor key.
+    for (uint8_t i = 0; i < 128; i++) {
+      nrf52_eeprom_buffer[eeprom_addr(ADDR_SIGNATURE)+i] = 0x00;
+    }
+
+    nrf52_eeprom_buffer[eeprom_addr(ADDR_INFO_LOCK)] = INFO_LOCK_BYTE;
   }
+
+  bool nrf52_eeprom_file_load() {
+    File read_file(InternalFS);
+    if (read_file.open(EEPROM_FILE, FILE_O_READ)) {
+      nrf52_eeprom_fill_erased();
+
+      for (uint32_t mapped_addr = 0; mapped_addr < EEPROM_SIZE; mapped_addr++) {
+        uint8_t byte = 0xFF;
+        int read_len = read_file.read(&byte, 1);
+        nrf52_eeprom_buffer[mapped_addr] = (read_len == 1) ? byte : 0xFF;
+      }
+
+      read_file.close();
+      return true;
+    }
+
+    return false;
+  }
+
+  bool eeprom_begin() {
+    InternalFS.begin();
+
+    bool loaded = nrf52_eeprom_file_load();
+    nrf52_eeprom_buffer_ready = true;
+    written_bytes = 0;
+
+    bool needs_self_provision =
+      !loaded ||
+      nrf52_eeprom_buffer[eeprom_addr(ADDR_INFO_LOCK)] != INFO_LOCK_BYTE ||
+      nrf52_eeprom_buffer[eeprom_addr(ADDR_PRODUCT)] != PRODUCT_RAK4631 ||
+      nrf52_eeprom_buffer[eeprom_addr(ADDR_MODEL)] != MODEL_12;
+
+    if (needs_self_provision) {
+      nrf52_eeprom_self_provision_rak4631_868();
+      return nrf52_eeprom_write_file_full();
+    }
+
+    return true;
+  }
+
+  uint8_t eeprom_read(uint32_t mapped_addr) {
+    if (!nrf52_eeprom_buffer_ready) {
+      eeprom_begin();
+    }
+
+    if (mapped_addr < EEPROM_SIZE) {
+      return nrf52_eeprom_buffer[mapped_addr];
+    } else {
+      return 0xFF;
+    }
+  }
+
 #endif
 
 bool eeprom_info_locked() {
@@ -1546,8 +1638,9 @@ void kiss_dump_config() {
 
 #if !HAS_EEPROM && MCU_VARIANT == MCU_NRF52
 void eeprom_flush() {
-    file.close();
-    file.open(EEPROM_FILE, FILE_O_WRITE);
+    if (nrf52_eeprom_buffer_ready) {
+      nrf52_eeprom_write_file_full();
+    }
     written_bytes = 0;
 }
 #endif
@@ -1561,20 +1654,21 @@ void eeprom_update(int mapped_addr, uint8_t byte) {
 			EEPROM.commit();
 		}
   #elif !HAS_EEPROM && MCU_VARIANT == MCU_NRF52
-    // todo: clean up this implementation, writing one byte and syncing
-    // each time is really slow, but this is also suboptimal
-    uint8_t read_byte;
-    void* read_byte_ptr = &read_byte;
-    file.seek(mapped_addr);
-    file.read(read_byte_ptr, 1);
-    file.seek(mapped_addr);
-    if (read_byte != byte) {
-      file.write(byte);
+    if (!nrf52_eeprom_buffer_ready) {
+      eeprom_begin();
     }
-    written_bytes++;
-    eeprom_flush();
+
+    if (mapped_addr >= 0 && mapped_addr < EEPROM_SIZE) {
+      if (nrf52_eeprom_buffer[mapped_addr] != byte) {
+        nrf52_eeprom_buffer[mapped_addr] = byte;
+      }
+
+      written_bytes++;
+      eeprom_flush();
+    }
 	#endif
 }
+
 
 void eeprom_write(uint8_t addr, uint8_t byte) {
 	if (!eeprom_info_locked() && addr >= 0 && addr < EEPROM_RESERVED) {

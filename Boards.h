@@ -721,9 +721,9 @@
   #elif MCU_VARIANT == MCU_NRF52
     #if BOARD_MODEL == BOARD_RAK4631
       #define HAS_EEPROM false
-      #define HAS_DISPLAY true
+      #define HAS_DISPLAY false
       #define HAS_BLUETOOTH false
-      #define HAS_BLE true
+      #define HAS_BLE false
       #define HAS_CONSOLE false
       #define HAS_PMU false
       #define HAS_NP false

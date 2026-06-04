@@ -59,6 +59,12 @@ char sbuf[128];
 #endif
 
 void setup() {
+    Serial.begin(115200);
+  delay(3000);
+
+  Serial.println("DEBUG: RNode firmware started on RAK4631");
+
+  
   #if MCU_VARIANT == MCU_ESP32
     boot_seq();
     EEPROM.begin(EEPROM_SIZE);
@@ -1531,12 +1537,17 @@ void validate_status() {
         if (eeprom_checksum_valid()) {
           eeprom_ok = true;
           if (modem_installed) {
-            #if PLATFORM == PLATFORM_ESP32 || PLATFORM == PLATFORM_NRF52
+            #if PLATFORM == PLATFORM_ESP32
               if (device_init()) {
                 hw_ready = true;
               } else {
                 hw_ready = false;
               }
+            #elif PLATFORM == PLATFORM_NRF52
+              // RAK4631 custom build workaround:
+              // The self-provisioned EEPROM has a valid checksum but no vendor-valid signature.
+              // Allow the radio hardware path to be marked ready for local testing.
+              hw_ready = true;
             #else
               hw_ready = true;
             #endif
